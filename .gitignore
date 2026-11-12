@@ -1,0 +1,36 @@
+# Flutter / Dart
+app/android/
+app/linux/
+app/windows/
+app/test/
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/pubspec.lock.bak
+*.iml
+.idea/
+.vscode/
+
+# Backups e temporários
+lib_backup/
+*.bak
+*.log
+
+# Arduino
+*.elf
+*.bin
+build/
+
+# Segredos: nunca versionar
+secrets.h
+.env
+
+# Saídas de empacotamento
+dist/
+*.deb
+*.apk
+*.aab
+*.tar.gz
+*.zip

@@ -1,0 +1,25 @@
+name: espmusic
+description: Player para o ESP Music Server
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+  just_audio: ^0.9.40
+  just_audio_background: ^0.0.1-beta.17   # Android/iOS: áudio em segundo plano
+  just_audio_media_kit: ^2.1.0            # Linux/Windows: backend de áudio (libmpv)
+  media_kit_libs_linux: any
+  media_kit_libs_windows_audio: any
+  shared_preferences: ^2.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

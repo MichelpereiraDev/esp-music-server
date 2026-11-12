@@ -1,0 +1,134 @@
+name: Release
+
+# Publica uma versão: crie e envie uma tag, por exemplo
+#   git tag v1.0.0 && git push origin v1.0.0
+# Também pode ser rodado à mão na aba Actions (gera só os artefatos, sem release).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão (apenas números, ex.: 1.0.0)'
+        default: '0.0.0'
+
+permissions:
+  contents: write
+
+env:
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+
+jobs:
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Preparar o projeto
+        run: bash setup.sh
+      - name: Compilar o APK
+        run: |
+          VER="${VERSION#v}"
+          flutter build apk --release --build-name="$VER" --build-number="${{ github.run_number }}"
+          mkdir -p ../dist
+          cp build/app/outputs/flutter-apk/app-release.apk "../dist/espmusic-$VER-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*
+
+  linux:
+    name: Linux (tar.gz e .deb)
+    # 22.04: o programa compilado roda também em versões mais novas
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependências de compilação
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev mpv liblzma-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Preparar o projeto
+        run: bash setup.sh
+      - name: Compilar
+        run: flutter build linux --release --build-name="${VERSION#v}"
+      - name: Empacotar
+        run: |
+          VER="${VERSION#v}"
+          mkdir -p ../dist
+          tar czf "../dist/espmusic-$VER-linux-x64.tar.gz" -C build/linux/x64/release bundle
+          bash ../packaging/linux/make_deb.sh "$VER"
+          mv espmusic_*.deb ../dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  windows:
+    name: Windows (zip e instalador)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Preparar o projeto
+        run: .\setup.ps1
+      - name: Compilar
+        run: |
+          $ver = $env:VERSION.TrimStart('v')
+          flutter build windows --release --build-name=$ver
+      - name: Empacotar
+        run: |
+          $ver = $env:VERSION.TrimStart('v')
+          New-Item -ItemType Directory -Force -Path ..\dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "..\dist\espmusic-$ver-windows-x64.zip"
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" ..\packaging\windows\espmusic.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  release:
+    name: Publicar release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Firmware e somas de verificação
+        run: |
+          VER="${VERSION#v}"
+          zip -r "dist/espmusic-$VER-firmware.zip" firmware
+          cd dist && sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
