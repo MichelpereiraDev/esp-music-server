@@ -128,7 +128,7 @@ jobs:
           VER="${VERSION#v}"
           zip -r "dist/espmusic-$VER-firmware.zip" firmware
           cd dist && sha256sum * > SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
