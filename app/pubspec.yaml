@@ -10,7 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.0
-  just_audio: ^0.9.40
+  just_audio: ^0.10.6
   just_audio_background: ^0.0.1-beta.17   # Android/iOS: áudio em segundo plano
   just_audio_media_kit: ^2.1.0            # Linux/Windows: backend de áudio (libmpv)
   media_kit_libs_linux: any
