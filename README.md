@@ -12,7 +12,7 @@
   <img alt="Arduino" src="https://img.shields.io/badge/Arduino-00979D?logo=arduino&logoColor=white">
   <img alt="Flutter" src="https://img.shields.io/badge/Flutter-02569B?logo=flutter&logoColor=white">
   <img alt="Licença MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-green">
-  <img alt="Plataformas" src="https://img.shields.io/badge/app-Android%20%7C%20Linux-blue">
+  <img alt="Plataformas" src="https://img.shields.io/badge/app-Android%20%7C%20Linux%20%7C%20Windows-blue">
 </p>
 
 <p align="center">
@@ -33,13 +33,13 @@
 - 🌐 DHCP (IP fixo opcional) + mDNS (`esp-music.local`)
 - 🔁 Remonta o cartão SD sozinho se ele for removido ou falhar
 
-**App (Flutter: Android e Linux; Windows em breve)**
+**App (Flutter: Android, Linux e Windows)**
 - 🔌 Conexão só com o IP do servidor
 - 💿 Álbuns (cada pasta do SD vira um álbum), lista de músicas e busca
 - ▶️ Player completo: barra de progresso, aleatório, repetir (todas/uma) e volume
 - 📋 Fila de reprodução (reordenar, remover, "tocar a seguir") e playlists salvas no celular
 - 🔔 No Android, continua tocando com a tela desligada, com controles na notificação
-- 🖥️ Versão para **Linux** (Windows em breve), com o mesmo código
+- 🖥️ Versões para **Linux** e **Windows**, com o mesmo código
 - 🧱 Arquitetura **MVC** simples, sem pacotes de gerenciamento de estado
 
 ## 🧭 Como funciona
@@ -105,7 +105,7 @@ Nada de editar código nem colocar senha no arquivo.
 |---|---|---|
 | 🤖 Android | [`espmusic-android.apk`](https://github.com/MichelpereiraDev/esp-music-server/releases/latest/download/espmusic-android.apk) | Copie para o celular e instale (permita "fontes desconhecidas") |
 | 🐧 Linux | [`espmusic-linux-x64.tar.gz`](https://github.com/MichelpereiraDev/esp-music-server/releases/latest/download/espmusic-linux-x64.tar.gz) | Extraia e execute `espmusic` (precisa de `libgtk-3-0` e `libmpv2`) |
-| 🪟 Windows | — | Em breve |
+| 🪟 Windows | [`espmusic-1.0.0-windows-setup.exe`](https://github.com/MichelpereiraDev/esp-music-server/releases/download/v1.0.0/espmusic-1.0.0-windows-setup.exe) | Execute o instalador (o SmartScreen pode avisar: *Mais informações → Executar assim mesmo*) |
 
 Abra o app, digite o IP do servidor (ex.: `192.168.0.50`, ou o que aparece no OLED) e toque em **Conectar**.
 
