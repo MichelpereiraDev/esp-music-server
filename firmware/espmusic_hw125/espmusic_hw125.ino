@@ -1,5 +1,5 @@
 /*
-  ESP32-S3 - ESP MUSIC SERVER v4 (módulo SD HW-125)
+  ESP32-S3 - ESP MUSIC SERVER v4.7 (módulo SD HW-125)
   Arduino-ESP32 Core 3.x
 
   LIGAÇÃO HW-125 (VCC precisa de 5V!)
@@ -14,17 +14,24 @@
     VCC -> 3.3V | GND -> GND | SDA -> GPIO 8 | SCL -> GPIO 9
 
   BIBLIOTECAS
-    ESPAsyncWebServer, AsyncTCP, Adafruit GFX, Adafruit SSD1306
+    ESP Async WebServer, Async TCP, Adafruit GFX, Adafruit SSD1306,
+    Improv WiFi Library (Jonathas Barbosa)
+
+  WI-FI
+    Não precisa editar o código: depois de gravar pela página de instalação
+    (ESP Web Tools), ela pede a rede e a senha pelo cabo USB (protocolo Improv)
+    e o ESP32 guarda na memória. Para fixar a rede no código, preencha
+    WIFI_SSID / WIFI_PASSWORD abaixo (a rede salva pela página tem prioridade).
 
   API (sem senha - acessível por qualquer aparelho da rede)
     GET    /api/info
     GET    /api/tracks
     GET    /api/files?path=/musicas
     GET    /stream?file=/musicas/x.mp3
-    POST   /upload?path=/musicas
+    POST   /upload?path=/musicas/Pasta/Sub   (cria as pastas que faltarem)
     DELETE /delete?file=/musicas/x.mp3
     POST   /mkdir?path=/musicas&name=Rock
-    GET    /files   (gerenciador web)
+    GET    /files   (gerenciador web: pastas, arrastar e soltar)
 */
 
 #include <Arduino.h>
@@ -36,21 +43,30 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <Preferences.h>
+#include <ImprovWiFiLibrary.h>
 
 // ============================================================
 // CONFIGURAÇÃO
 // ============================================================
-const char* WIFI_SSID     = "SUA_REDE_WIFI";
-const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
+#define FW_VERSION "4.7.0"
+
+// Opcional: rede fixa no código. Deixe vazio para configurar pela página de instalação.
+const char* WIFI_SSID     = "";
+const char* WIFI_PASSWORD = "";
 
 #define MUSIC_DIR "/musicas"
 
-// IP fixo
+// IP fixo (opcional). Por padrão o IP vem do roteador (DHCP): veja no OLED, na Serial
+// ou use http://esp-music.local. Para IP fixo, troque para 1 e ajuste os endereços.
+#define USE_STATIC_IP 0
+#if USE_STATIC_IP
 IPAddress local_IP(10, 0, 0, 66);
 IPAddress gateway(10, 0, 0, 1);
 IPAddress subnet(255, 255, 255, 0);
 IPAddress dns1(8, 8, 8, 8);
 IPAddress dns2(8, 8, 4, 4);
+#endif
 
 // SD (HW-125)
 #define SD_CS_PIN   10
@@ -77,6 +93,11 @@ Adafruit_SSD1306 display(OLED_WIDTH, OLED_HEIGHT, &Wire, -1);
 bool sdReady = false;
 bool wifiReady = false;
 bool displayReady = false;
+bool hasCreds = false;       // existe uma rede Wi-Fi salva
+bool mdnsStarted = false;
+unsigned long lastWifiTry = 0;
+Preferences prefs;
+ImprovWiFi improvSerial(&Serial);
 volatile bool needRescan = false;
 
 unsigned long bootMillis = 0;
@@ -91,143 +112,353 @@ int totalTracks = 0;
 
 File uploadFile;
 String uploadPath;
+bool uploadOk = false;
+volatile unsigned long lastWriteActivity = 0;  // último upload/exclusão (adia o rescan)
 
 // ============================================================
 // HTML DO GERENCIADOR
 // ============================================================
 const char FILE_MANAGER_HTML[] PROGMEM =
-"\n"
 "<!DOCTYPE html>\n"
 "<html lang=\"pt-BR\"><head><meta charset=\"UTF-8\">\n"
 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
 "<title>ESP Music Server</title>\n"
 "<style>\n"
+":root{--bg:#0b1220;--panel:#111c30;--line:#25334a;--txt:#eaf2ff;--mut:#8fa6c6;--acc:#1976d2;--folder:#ffd166;--red:#b52b35}\n"
 "*{box-sizing:border-box}\n"
-"body{margin:0;background:#0b1220;color:#eaf2ff;font-family:Arial,sans-serif}\n"
-"header{background:#111c30;padding:16px 20px;border-bottom:1px solid #263854}\n"
-"h1{margin:0 0 5px;font-size:22px}\n"
-".sub,.small{color:#8fa6c6;font-size:13px}\n"
-"main{max-width:1100px;margin:auto;padding:20px}\n"
-".card{background:#111c30;border:1px solid #263854;border-radius:12px;padding:16px;margin-bottom:16px}\n"
-".toolbar{display:flex;gap:10px;flex-wrap:wrap}\n"
-"button{border:0;border-radius:8px;padding:10px 14px;cursor:pointer;background:#1976d2;color:#fff;font-weight:bold}\n"
-"button.gray{background:#33445e}button.danger{background:#b52b35}\n"
-".path{font-family:monospace;color:#8fd3ff;margin:10px 0}\n"
+"html,body{height:100%}\n"
+"body{margin:0;background:var(--bg);color:var(--txt);font-family:\"Segoe UI\",Arial,sans-serif;display:flex;flex-direction:column}\n"
+"header{background:var(--panel);padding:12px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}\n"
+"header h1{margin:0;font-size:18px}\n"
+"header .sub{color:var(--mut);font-size:12px;margin-left:auto}\n"
+".bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line)}\n"
+"button{border:0;border-radius:8px;padding:9px 13px;cursor:pointer;background:var(--acc);color:#fff;font-weight:600;font-size:13px}\n"
+"button:hover{filter:brightness(1.12)}\n"
+"button.gray{background:#33445e}\n"
+"button.danger{background:var(--red)}\n"
+"button.ghost{background:transparent;color:var(--mut);padding:6px 9px}\n"
+".crumbs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;padding:8px 18px;color:var(--mut);font-size:14px;border-bottom:1px solid var(--line)}\n"
+".crumbs button{background:transparent;color:#8fd3ff;padding:4px 8px;font-weight:600}\n"
+".crumbs button:hover{background:#1b2a45}\n"
+"main{flex:1;min-height:0;display:flex;flex-direction:column;padding:12px 18px 8px}\n"
+"#pane{flex:1;min-height:0;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px}\n"
+"#pane.drag{outline:2px dashed #37a7ff;outline-offset:-6px}\n"
 "table{width:100%;border-collapse:collapse}\n"
-"th,td{text-align:left;padding:11px 8px;border-bottom:1px solid #25334a;font-size:14px}\n"
-"th{color:#91a8c6;font-size:13px}\n"
-".folder{color:#ffd166;cursor:pointer}\n"
-"#msg{margin-top:10px;color:#8fd3ff}\n"
-"\n"
-"input[type=password]{background:#0b1220;border:1px solid #3b4d68;color:#fff;border-radius:8px;padding:10px;width:260px}\n"
+"thead th{position:sticky;top:0;background:#16233b;color:#91a8c6;font-size:12px;text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);cursor:pointer;user-select:none;z-index:1}\n"
+"td{padding:9px 8px;border-bottom:1px solid #1d2b43;font-size:14px;white-space:nowrap}\n"
+"td.name{white-space:normal;word-break:break-all;width:100%}\n"
+"tr:hover td{background:#16233b}\n"
+"tr.sel td{background:#183056}\n"
+"tr.drop td{background:#1c4a7a}\n"
+".ck{width:34px;text-align:center}\n"
+".folder{color:var(--folder);cursor:pointer}\n"
+".ico{display:inline-block;width:24px}\n"
+"td a,td button.ghost{color:#8fd3ff;text-decoration:none;font-size:15px}\n"
+".empty{padding:40px 10px;text-align:center;color:var(--mut)}\n"
+"footer{display:flex;gap:14px;flex-wrap:wrap;align-items:center;padding:6px 18px 10px;color:var(--mut);font-size:12px}\n"
+"#msg{margin-left:auto;color:#8fd3ff}\n"
+".sdbar{width:110px;height:6px;background:#25334a;border-radius:3px;overflow:hidden}\n"
+".sdbar div{height:100%;width:0;background:#37a7ff}\n"
+"#hint{display:none;position:fixed;left:50%;top:78px;transform:translateX(-50%);background:#1976d2;color:#fff;padding:10px 18px;border-radius:10px;font-weight:600;pointer-events:none;z-index:20;box-shadow:0 6px 20px rgba(0,0,0,.4)}\n"
+"#up{display:none;position:fixed;right:16px;bottom:16px;width:320px;max-width:calc(100% - 32px);background:#16233b;border:1px solid #33507a;border-radius:12px;padding:14px;z-index:30;box-shadow:0 8px 28px rgba(0,0,0,.5)}\n"
+"#up b{font-size:14px}\n"
+"#upf{font-size:12px;color:var(--mut);margin:6px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n"
+".pb{height:8px;background:#25334a;border-radius:4px;overflow:hidden}\n"
+".pb div{height:100%;width:0;background:#37a7ff;transition:width .2s}\n"
+"#upe{font-size:12px;color:#ff8a8a;margin-top:6px;max-height:70px;overflow:auto}\n"
+"#upb{margin-top:10px;display:flex;gap:8px}\n"
 "</style></head><body>\n"
-"<header><h1>🎵 ESP MUSIC SERVER</h1>\n"
-"<div class=\"sub\">ESP32-S3 • SD • Streaming • Gerenciador • v4.5</div></header>\n"
-"<main>\n"
-"<div id=\"app\">\n"
-"<div class=\"card\"><div class=\"toolbar\">\n"
-"<button onclick=\"goUp()\">⬆ Voltar</button>\n"
-"<button class=\"gray\" onclick=\"loadFiles()\">🔄 Atualizar</button>\n"
-"<button onclick=\"makeFolder()\">📁 Nova pasta</button>\n"
+"<header><h1>🎵 ESP Music Server</h1><div class=\"sub\" id=\"host\">gerenciador de arquivos</div></header>\n"
+"<div class=\"bar\">\n"
+"<button class=\"gray\" onclick=\"goUp()\">⬆ Voltar</button>\n"
+"<button class=\"gray\" onclick=\"load();loadInfo()\">🔄 Atualizar</button>\n"
+"<button onclick=\"newFolder()\">📁 Nova pasta</button>\n"
+"<button onclick=\"$('fFiles').click()\">🎵 Adicionar músicas</button>\n"
+"<button onclick=\"$('fDir').click()\">📂 Adicionar pasta</button>\n"
+"<button class=\"danger\" id=\"delSel\" style=\"display:none\" onclick=\"delSelected()\">🗑 Excluir selecionados</button>\n"
+"<input type=\"file\" id=\"fFiles\" multiple accept=\".mp3,.wav,.ogg,.flac,.jpg,.jpeg,.png\" hidden>\n"
+"<input type=\"file\" id=\"fDir\" webkitdirectory directory multiple hidden>\n"
 "</div>\n"
-"<div class=\"path\" id=\"path\">/musicas</div></div>\n"
-"<div class=\"card\"><b>🎧 Player</b>\n"
-"<div id=\"now\" class=\"path\">Nenhuma música</div>\n"
-"<audio id=\"aud\" controls style=\"width:100%\"></audio>\n"
-"<div class=\"toolbar\" style=\"margin-top:10px\">\n"
-"<button onclick=\"prev()\">⏮</button><button onclick=\"next()\">⏭</button>\n"
-"<button class=\"gray\" id=\"shufBtn\" onclick=\"toggleShuf()\">🔀 Aleatório: off</button>\n"
-"<input id=\"q\" placeholder=\"Buscar...\" oninput=\"renderTracks()\" style=\"flex:1;min-width:120px;background:#0b1220;border:1px solid #3b4d68;color:#fff;border-radius:8px;padding:10px\">\n"
-"</div>\n"
-"<div id=\"tracks\" style=\"max-height:260px;overflow:auto;margin-top:10px\"></div></div>\n"
-"<div class=\"card\"><b>Adicionar músicas</b>\n"
-"<p class=\"small\">Selecione um ou vários MP3/WAV/OGG/FLAC. Os arquivos vão para a pasta /musicas.</p>\n"
-"<form method=\"POST\" action=\"/upload?path=/musicas\" enctype=\"multipart/form-data\">\n"
-"<input type=\"file\" name=\"file\" multiple accept=\".mp3,.wav,.ogg,.flac\">\n"
-"<button type=\"submit\">⬆ Enviar</button></form>\n"
-"<div id=\"msg\"></div></div>\n"
-"<div class=\"card\"><table><thead><tr><th>Nome</th><th>Tamanho</th><th>Tipo</th><th>Ações</th></tr></thead>\n"
-"<tbody id=\"list\"></tbody></table></div>\n"
-"<div class=\"card small\"><b>Servidor:</b> <span id=\"server\">...</span></div>\n"
-"</div></main>\n"
+"<div class=\"crumbs\" id=\"crumbs\"></div>\n"
+"<main><div id=\"pane\"><table>\n"
+"<thead><tr><th class=\"ck\"><input type=\"checkbox\" id=\"all\"></th><th onclick=\"sortBy('name')\">Nome <span id=\"s_name\"></span></th><th onclick=\"sortBy('size')\">Tamanho <span id=\"s_size\"></span></th><th>Tipo</th><th></th></tr></thead>\n"
+"<tbody id=\"list\"></tbody></table></div></main>\n"
+"<footer><span id=\"cnt\">-</span><span id=\"sd\"></span><div class=\"sdbar\"><div id=\"sdfill\"></div></div><span id=\"msg\">Arraste pastas ou músicas para dentro da página</span></footer>\n"
+"<div id=\"hint\"></div>\n"
+"<div id=\"up\"><b id=\"upt\">Enviando...</b><div id=\"upf\"></div><div class=\"pb\"><div id=\"upbar\"></div></div><div id=\"upe\"></div>\n"
+"<div id=\"upb\"><button class=\"danger\" id=\"upc\" onclick=\"cancelUp()\">Cancelar</button><button class=\"gray\" id=\"upx\" style=\"display:none\" onclick=\"$('up').style.display='none'\">Fechar</button></div></div>\n"
 "<script>\n"
-"window.onerror=(m,u,l)=>{const e=document.getElementById(\"msg\");if(e)e.innerText=\"Erro JS: \"+m+\" (linha \"+l+\")\";};\n"
-"let current=\"/musicas\";\n"
-"const H=()=>({});\n"
-"const esc=s=>String(s).replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+"\"use strict\";\n"
+"const ROOT=\"/musicas\";\n"
+"let cwd=ROOT,entries=[],sel=new Set(),sortKey=\"name\",sortDir=1;\n"
 "const $=id=>document.getElementById(id);\n"
-"const logout=()=>{};\n"
-"const loadInfo=async ()=>{\n"
+"const OKFILE=/\\.(mp3|wav|ogg|flac|jpe?g|png)$/i;\n"
+"const AUDIO=/\\.(mp3|wav|ogg|flac)$/i;\n"
+"const sleep=ms=>new Promise(r=>setTimeout(r,ms));\n"
+"const say=(t,err)=>{const m=$(\"msg\");m.textContent=t;m.style.color=err?\"#ff8a8a\":\"#8fd3ff\";};\n"
+"const seg=s=>{s=String(s).replace(/[\\\\:*?\"<>|']/g,\"_\").replace(/^[\\s.]+|[\\s.]+$/g,\"\");return s||\"_\";};\n"
+"const joinPath=(base,rel)=>base+(rel?\"/\"+rel.split(\"/\").filter(Boolean).map(seg).join(\"/\"):\"\");\n"
+"const parentOf=p=>{const i=p.lastIndexOf(\"/\");const q=p.substring(0,i);return q.startsWith(ROOT)?q:ROOT;};\n"
+"const fmtMB=m=>m>=1024?(m/1024).toFixed(1)+\" GB\":m+\" MB\";\n"
+"window.onerror=(m,u,l)=>say(\"Erro JS: \"+m+\" (linha \"+l+\")\",true);\n"
+"\n"
+"/* ---------- listagem ---------- */\n"
+"async function load(){\n"
 "  try{\n"
-"    const r=await fetch(\"/api/info\",{headers:H()});\n"
-"    if(r.status===401){logout();return;}\n"
-"    const j=await r.json();\n"
-"    $(\"server\").innerText=\"IP \"+j.ip+\" • \"+j.tracks+\" músicas • RAM livre \"+Math.round(j.freeHeap/1024)+\"KB • \"+j.cpuFreqMHz+\"MHz\";\n"
-"  }catch(e){$(\"server\").innerText=\"offline\";}\n"
+"    const r=await fetch(\"/api/files?path=\"+encodeURIComponent(cwd));\n"
+"    if(r.status===404&&cwd!==ROOT){cwd=ROOT;return load();}\n"
+"    if(!r.ok)throw new Error(r.status===404?\"SD não encontrado\":\"HTTP \"+r.status);\n"
+"    entries=(await r.json()).entries||[];\n"
+"  }catch(e){entries=[];say(\"Erro ao listar: \"+e.message,true);}\n"
+"  sel.clear();render();\n"
+"}\n"
+"const cmp=(a,b)=>{\n"
+"  if(a.dir!==b.dir)return a.dir?-1:1;\n"
+"  if(sortKey===\"size\"&&!a.dir)return((a.bytes||0)-(b.bytes||0))*sortDir;\n"
+"  return a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:\"base\"})*sortDir;\n"
 "};\n"
-"const loadFiles=async ()=>{\n"
-"  const r=await fetch(\"/api/files?path=\"+encodeURIComponent(current),{headers:H()});\n"
-"  if(r.status===401){logout();return;}\n"
-"  if(!r.ok){alert(\"Erro ao listar\");return;}\n"
-"  const j=await r.json();\n"
-"  $(\"path\").innerText=current;\n"
-"  const tb=$(\"list\");tb.innerHTML=\"\";\n"
-"  if(current!=\"/musicas\"){\n"
-"    const tr=document.createElement(\"tr\");\n"
-"    tr.innerHTML='<td colspan=\"4\" class=\"folder\">📁 ..</td>';tr.onclick=goUp;tb.appendChild(tr);\n"
-"  }\n"
-"  (j.entries||[]).forEach(x=>{\n"
-"    const tr=document.createElement(\"tr\");\n"
-"    const sp=String(x.path).replace(/\\\\/g,\"\\\\\\\\\").replace(/'/g,\"\\\\'\");\n"
-"    if(x.dir){\n"
-"      tr.innerHTML='<td class=\"folder\">📁 '+esc(x.name)+'</td><td>-</td><td>Pasta</td><td><button class=\"danger\" onclick=\"event.stopPropagation();del(\\''+sp+'\\')\">Excluir</button></td>';\n"
-"      tr.onclick=()=>{current=x.path;loadFiles();};\n"
-"    }else{\n"
-"      tr.innerHTML='<td>🎵 '+esc(x.name)+'</td><td>'+esc(x.size)+'</td><td>'+esc(x.type)+'</td><td><button class=\"danger\" onclick=\"del(\\''+sp+'\\')\">Excluir</button></td>';\n"
-"    }\n"
+"function sortBy(k){\n"
+"  if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=1;}\n"
+"  $(\"s_name\").textContent=sortKey===\"name\"?(sortDir>0?\"▲\":\"▼\"):\"\";\n"
+"  $(\"s_size\").textContent=sortKey===\"size\"?(sortDir>0?\"▲\":\"▼\"):\"\";\n"
+"  render();\n"
+"}\n"
+"function typeOf(x){\n"
+"  if(x.dir)return \"Pasta\";\n"
+"  if(AUDIO.test(x.name))return x.name.split(\".\").pop().toUpperCase();\n"
+"  if(/\\.(jpe?g|png)$/i.test(x.name))return \"Imagem\";\n"
+"  return \"Arquivo\";\n"
+"}\n"
+"function iconOf(x){return x.dir?\"📁\":AUDIO.test(x.name)?\"🎵\":/\\.(jpe?g|png)$/i.test(x.name)?\"🖼\":\"📄\";}\n"
+"function mk(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}\n"
+"function renderCrumbs(){\n"
+"  const c=$(\"crumbs\");c.textContent=\"\";\n"
+"  const parts=cwd.split(\"/\").filter(Boolean);let p=\"\";\n"
+"  parts.forEach((s,i)=>{\n"
+"    p+=\"/\"+s;const path=p;\n"
+"    const b=mk(\"button\",null,(i===0?\"💽 Músicas\":s));b.onclick=()=>go(path);c.appendChild(b);\n"
+"    if(i<parts.length-1)c.appendChild(mk(\"span\",null,\"›\"));\n"
+"  });\n"
+"}\n"
+"function render(){\n"
+"  renderCrumbs();\n"
+"  const tb=$(\"list\");tb.textContent=\"\";\n"
+"  if(cwd!==ROOT){\n"
+"    const tr=document.createElement(\"tr\");tr.dataset.dir=parentOf(cwd);\n"
+"    tr.appendChild(mk(\"td\"));\n"
+"    const n=mk(\"td\",\"name folder\",\"📁 ..\");n.onclick=goUp;tr.appendChild(n);\n"
+"    tr.appendChild(mk(\"td\"));tr.appendChild(mk(\"td\"));tr.appendChild(mk(\"td\"));\n"
 "    tb.appendChild(tr);\n"
+"  }\n"
+"  const list=entries.slice().sort(cmp);\n"
+"  list.forEach(x=>{\n"
+"    const tr=document.createElement(\"tr\");\n"
+"    if(x.dir)tr.dataset.dir=x.path;\n"
+"    const c0=mk(\"td\",\"ck\");const cb=document.createElement(\"input\");cb.type=\"checkbox\";cb.checked=sel.has(x.path);\n"
+"    cb.onchange=()=>{cb.checked?sel.add(x.path):sel.delete(x.path);tr.classList.toggle(\"sel\",cb.checked);updSel();};\n"
+"    c0.appendChild(cb);tr.appendChild(c0);\n"
+"    const n=mk(\"td\",\"name\"+(x.dir?\" folder\":\"\"));\n"
+"    n.appendChild(mk(\"span\",\"ico\",iconOf(x)));n.appendChild(document.createTextNode(x.name));\n"
+"    if(x.dir)n.onclick=()=>go(x.path);\n"
+"    tr.appendChild(n);\n"
+"    tr.appendChild(mk(\"td\",null,x.dir?\"-\":(x.size||\"\")));\n"
+"    tr.appendChild(mk(\"td\",null,typeOf(x)));\n"
+"    const ac=mk(\"td\");\n"
+"    if(!x.dir){\n"
+"      const a=document.createElement(\"a\");a.textContent=\"⬇\";a.title=\"Baixar\";\n"
+"      a.href=\"/stream?file=\"+encodeURIComponent(x.path);a.download=x.name;a.style.marginRight=\"10px\";ac.appendChild(a);\n"
+"    }\n"
+"    const d=mk(\"button\",\"ghost\",\"🗑\");d.title=\"Excluir\";d.onclick=()=>delPaths([x]);ac.appendChild(d);\n"
+"    tr.appendChild(ac);tb.appendChild(tr);\n"
 "  });\n"
+"  if(!list.length){\n"
+"    const tr=document.createElement(\"tr\");const td=mk(\"td\",\"empty\",\"Pasta vazia. Arraste músicas ou pastas para cá, ou use os botões acima.\");\n"
+"    td.colSpan=5;tr.appendChild(td);tb.appendChild(tr);\n"
+"  }\n"
+"  const nd=list.filter(x=>x.dir).length;\n"
+"  $(\"cnt\").textContent=nd+\" pasta(s), \"+(list.length-nd)+\" arquivo(s)\";\n"
+"  updSel();\n"
+"}\n"
+"function updSel(){\n"
+"  $(\"delSel\").style.display=sel.size?\"\":\"none\";\n"
+"  $(\"delSel\").textContent=\"🗑 Excluir selecionados (\"+sel.size+\")\";\n"
+"  $(\"all\").checked=entries.length>0&&sel.size===entries.length;\n"
+"}\n"
+"$(\"all\").onchange=e=>{\n"
+"  sel.clear();if(e.target.checked)entries.forEach(x=>sel.add(x.path));\n"
+"  document.querySelectorAll(\"#list tr\").forEach(tr=>{const c=tr.querySelector(\"input\");if(c){c.checked=e.target.checked;tr.classList.toggle(\"sel\",c.checked);}});\n"
+"  updSel();\n"
 "};\n"
-"const goUp=()=>{\n"
-"  if(current===\"/musicas\")return;\n"
-"  let p=current.substring(0,current.lastIndexOf(\"/\"));\n"
-"  if(!p||!p.startsWith(\"/musicas\"))p=\"/musicas\";\n"
-"  current=p;loadFiles();\n"
-"};\n"
-"const del=async (path)=>{\n"
-"  if(!confirm(\"Excluir?\\n\"+path))return;\n"
-"  const r=await fetch(\"/delete?file=\"+encodeURIComponent(path),{method:\"DELETE\",headers:H()});\n"
-"  $(\"msg\").innerText=await r.text();loadFiles();loadInfo();\n"
-"};\n"
-"const makeFolder=async ()=>{\n"
+"function go(p){cwd=p;load();}\n"
+"function goUp(){if(cwd!==ROOT)go(parentOf(cwd));}\n"
+"\n"
+"/* ---------- info do SD ---------- */\n"
+"async function loadInfo(){\n"
+"  try{\n"
+"    const j=await(await fetch(\"/api/info\")).json();\n"
+"    if(j.status!==\"online\"){$(\"sd\").textContent=\"SD offline\";$(\"sdfill\").style.width=\"0\";return;}\n"
+"    $(\"sd\").textContent=\"SD: \"+fmtMB(j.used)+\" usados de \"+fmtMB(j.total)+\" • livre \"+fmtMB(j.free);\n"
+"    $(\"sdfill\").style.width=(j.total?Math.round(j.used*100/j.total):0)+\"%\";\n"
+"    $(\"host\").textContent=j.ip+\" • \"+j.tracks+\" músicas\";\n"
+"  }catch(e){$(\"sd\").textContent=\"servidor offline\";}\n"
+"}\n"
+"\n"
+"/* ---------- pastas e exclusão ---------- */\n"
+"async function newFolder(){\n"
 "  const n=prompt(\"Nome da nova pasta:\");if(!n)return;\n"
-"  const r=await fetch(\"/mkdir?path=\"+encodeURIComponent(current)+\"&name=\"+encodeURIComponent(n),{method:\"POST\",headers:H()});\n"
-"  $(\"msg\").innerText=await r.text();loadFiles();\n"
-"};\n"
-"loadFiles();loadInfo();\n"
-"let tracks=[],cur=-1,shuf=false;\n"
-"const loadTracks=async ()=>{\n"
-"  try{const r=await fetch(\"/api/tracks\",{headers:H()});tracks=await r.json();renderTracks();}catch(e){}\n"
-"};\n"
-"const renderTracks=()=>{\n"
-"  const q=$(\"q\").value.toLowerCase(),d=$(\"tracks\");d.innerHTML=\"\";\n"
-"  tracks.forEach((t,i)=>{\n"
-"    if(q&&!t.name.toLowerCase().includes(q))return;\n"
-"    const e=document.createElement(\"div\");\n"
-"    e.style.cssText=\"padding:8px;cursor:pointer;border-bottom:1px solid #25334a;font-size:14px\"+(i===cur?\";color:#37a7ff\":\"\");\n"
-"    e.textContent=(i===cur?\"▶ \":\"🎵 \")+t.name;e.onclick=()=>play(i);d.appendChild(e);\n"
+"  const r=await fetch(\"/mkdir?path=\"+encodeURIComponent(cwd)+\"&name=\"+encodeURIComponent(seg(n)),{method:\"POST\"});\n"
+"  say(await r.text(),!r.ok);load();\n"
+"}\n"
+"let delCount=0;\n"
+"async function rmRec(path,isDir){\n"
+"  if(isDir){\n"
+"    const r=await fetch(\"/api/files?path=\"+encodeURIComponent(path));\n"
+"    if(r.ok){const j=await r.json();for(const e of(j.entries||[]))await rmRec(e.path,e.dir);}\n"
+"  }\n"
+"  const r=await fetch(\"/delete?file=\"+encodeURIComponent(path),{method:\"DELETE\"});\n"
+"  if(!r.ok)throw new Error(path+\": \"+await r.text());\n"
+"  delCount++;say(\"Excluindo... (\"+delCount+\")\");\n"
+"}\n"
+"async function delPaths(items){\n"
+"  if(!items.length)return;\n"
+"  const hasDir=items.some(i=>i.dir);\n"
+"  const msg=items.length===1?\"Excluir \\\"\"+items[0].name+\"\\\"?\":\"Excluir \"+items.length+\" itens?\";\n"
+"  if(!confirm(msg+(hasDir?\"\\nAs pastas serão apagadas com todo o conteúdo.\":\"\")))return;\n"
+"  delCount=0;\n"
+"  try{for(const it of items)await rmRec(it.path,it.dir);say(\"Excluído.\");}\n"
+"  catch(e){say(\"Erro ao excluir: \"+e.message,true);}\n"
+"  load();loadInfo();\n"
+"}\n"
+"function delSelected(){delPaths(entries.filter(x=>sel.has(x.path)));}\n"
+"document.addEventListener(\"keydown\",e=>{\n"
+"  if(e.key===\"Delete\"&&sel.size)delSelected();\n"
+"});\n"
+"\n"
+"/* ---------- envio ---------- */\n"
+"let queue=[],upBusy=false,cancelFlag=false,curXhr=null,curBytes=0,curSize=0,curName=\"\";\n"
+"let upS={total:0,done:0,bytesTotal:0,bytesDone:0,failed:0},upErr=[];\n"
+"function queueFiles(list,base){\n"
+"  const items=[];let skipped=0;\n"
+"  for(const x of list){\n"
+"    if(!OKFILE.test(x.file.name)){skipped++;continue;}\n"
+"    const parts=String(x.rel||x.file.name).split(\"/\").filter(Boolean);\n"
+"    parts.pop();\n"
+"    items.push({file:x.file,name:seg(x.file.name),dir:joinPath(base,parts.join(\"/\"))});\n"
+"  }\n"
+"  if(skipped)say(skipped+\" arquivo(s) ignorado(s): só MP3, WAV, OGG, FLAC e capas JPG/PNG.\");\n"
+"  if(!items.length){if(!skipped)say(\"Nada para enviar.\");return;}\n"
+"  if(!upBusy){upS={total:0,done:0,bytesTotal:0,bytesDone:0,failed:0};upErr=[];cancelFlag=false;}\n"
+"  for(const it of items){queue.push(it);upS.total++;upS.bytesTotal+=it.file.size;}\n"
+"  if(!upBusy)runQueue();else showPanel();\n"
+"}\n"
+"function sendOne(it){\n"
+"  return new Promise((res,rej)=>{\n"
+"    const x=new XMLHttpRequest();curXhr=x;curBytes=0;curSize=it.file.size;\n"
+"    x.open(\"POST\",\"/upload?path=\"+encodeURIComponent(it.dir));\n"
+"    x.upload.onprogress=e=>{curBytes=e.loaded;showPanel();};\n"
+"    x.onload=()=>x.status===200?res():rej(new Error(x.responseText||(\"HTTP \"+x.status)));\n"
+"    x.onerror=()=>rej(new Error(\"falha de rede\"));\n"
+"    x.onabort=()=>{const e=new Error(\"cancelado\");e.cancel=true;rej(e);};\n"
+"    const fd=new FormData();fd.append(\"file\",it.file,it.name);x.send(fd);\n"
 "  });\n"
-"};\n"
-"const play=(i)=>{\n"
-"  if(i<0||i>=tracks.length)return;cur=i;\n"
-"  const a=$(\"aud\");a.src=\"/stream?file=\"+encodeURIComponent(tracks[i].path);\n"
-"  a.play().catch(()=>{});$(\"now\").textContent=tracks[i].name;renderTracks();\n"
-"};\n"
-"const next=()=>{if(!tracks.length)return;play(shuf?Math.floor(Math.random()*tracks.length):(cur+1)%tracks.length);};\n"
-"const prev=()=>{if(!tracks.length)return;play((cur-1+tracks.length)%tracks.length);};\n"
-"const toggleShuf=()=>{shuf=!shuf;$(\"shufBtn\").textContent=\"🔀 Aleatório: \"+(shuf?\"on\":\"off\");};\n"
-"$(\"aud\").addEventListener(\"ended\",next);\n"
-"loadTracks();\n"
+"}\n"
+"async function sendRetry(it){\n"
+"  let last;\n"
+"  for(let a=0;a<3;a++){\n"
+"    try{await sendOne(it);return;}\n"
+"    catch(e){last=e;if(e.cancel||cancelFlag)throw e;await sleep(800*(a+1));}\n"
+"  }\n"
+"  throw last;\n"
+"}\n"
+"async function runQueue(){\n"
+"  upBusy=true;\n"
+"  while(queue.length&&!cancelFlag){\n"
+"    const it=queue.shift();curName=it.dir.substring(ROOT.length)+\"/\"+it.name;showPanel();\n"
+"    try{await sendRetry(it);}\n"
+"    catch(e){if(!e.cancel){upS.failed++;upErr.push(it.name+\": \"+e.message);}}\n"
+"    upS.done++;upS.bytesDone+=it.file.size;curBytes=0;curSize=0;\n"
+"  }\n"
+"  upBusy=false;queue=[];showPanel(true);\n"
+"  load();loadInfo();\n"
+"}\n"
+"function showPanel(fin){\n"
+"  const p=$(\"up\");p.style.display=\"block\";\n"
+"  const done=upS.bytesDone+Math.min(curBytes,curSize);\n"
+"  $(\"upbar\").style.width=(upS.bytesTotal?Math.min(100,Math.round(done*100/upS.bytesTotal)):0)+\"%\";\n"
+"  $(\"upe\").textContent=upErr.join(\"\\n\");\n"
+"  if(fin){\n"
+"    if(!cancelFlag)$(\"upbar\").style.width=\"100%\";\n"
+"    const ok=upS.done-upS.failed;\n"
+"    $(\"upt\").textContent=cancelFlag?\"Envio cancelado\":\"Concluído: \"+ok+\" enviado(s)\"+(upS.failed?\", \"+upS.failed+\" com erro\":\"\");\n"
+"    $(\"upf\").textContent=\"\";$(\"upc\").style.display=\"none\";$(\"upx\").style.display=\"\";\n"
+"    say($(\"upt\").textContent,upS.failed>0);\n"
+"    if(!upS.failed&&!cancelFlag)setTimeout(()=>{if(!upBusy)p.style.display=\"none\";},6000);\n"
+"  }else{\n"
+"    $(\"upt\").textContent=\"Enviando \"+Math.min(upS.done+1,upS.total)+\" de \"+upS.total;\n"
+"    $(\"upf\").textContent=curName;$(\"upc\").style.display=\"\";$(\"upx\").style.display=\"none\";\n"
+"  }\n"
+"}\n"
+"function cancelUp(){cancelFlag=true;queue=[];if(curXhr)curXhr.abort();}\n"
+"window.addEventListener(\"beforeunload\",e=>{if(upBusy){e.preventDefault();e.returnValue=\"\";}});\n"
+"\n"
+"/* botões */\n"
+"function fromInput(files){\n"
+"  const list=[];for(const f of files)list.push({file:f,rel:f.webkitRelativePath||f.name});\n"
+"  queueFiles(list,cwd);\n"
+"}\n"
+"$(\"fFiles\").onchange=e=>{fromInput(e.target.files);e.target.value=\"\";};\n"
+"$(\"fDir\").onchange=e=>{fromInput(e.target.files);e.target.value=\"\";};\n"
+"\n"
+"/* arrastar e soltar (pastas inteiras) */\n"
+"async function walk(en,rel,out){\n"
+"  if(en.isFile){\n"
+"    const f=await new Promise((ok,no)=>en.file(ok,no));\n"
+"    out.push({file:f,rel:rel});\n"
+"  }else if(en.isDirectory){\n"
+"    const rd=en.createReader();\n"
+"    for(;;){\n"
+"      const batch=await new Promise((ok,no)=>rd.readEntries(ok,no));\n"
+"      if(!batch.length)break;\n"
+"      for(const c of batch)await walk(c,rel+\"/\"+c.name,out);\n"
+"    }\n"
+"  }\n"
+"}\n"
+"let dragN=0,hot=null;\n"
+"const hasFiles=e=>e.dataTransfer&&Array.from(e.dataTransfer.types||[]).indexOf(\"Files\")>=0;\n"
+"function setHint(){\n"
+"  $(\"hint\").textContent=\"Solte para enviar para \"+(hot?hot.dataset.dir:cwd);\n"
+"}\n"
+"function showDrag(on){\n"
+"  $(\"pane\").classList.toggle(\"drag\",on);$(\"hint\").style.display=on?\"block\":\"none\";\n"
+"  if(!on&&hot){hot.classList.remove(\"drop\");hot=null;}\n"
+"  if(on)setHint();\n"
+"}\n"
+"window.addEventListener(\"dragenter\",e=>{if(!hasFiles(e))return;e.preventDefault();dragN++;showDrag(true);});\n"
+"window.addEventListener(\"dragover\",e=>{\n"
+"  if(!hasFiles(e))return;e.preventDefault();e.dataTransfer.dropEffect=\"copy\";\n"
+"  const r=e.target&&e.target.closest?e.target.closest(\"tr[data-dir]\"):null;\n"
+"  if(r!==hot){if(hot)hot.classList.remove(\"drop\");hot=r;if(hot)hot.classList.add(\"drop\");setHint();}\n"
+"});\n"
+"window.addEventListener(\"dragleave\",e=>{if(!hasFiles(e))return;dragN--;if(dragN<=0){dragN=0;showDrag(false);}});\n"
+"window.addEventListener(\"drop\",async e=>{\n"
+"  if(!hasFiles(e))return;e.preventDefault();\n"
+"  const base=hot?hot.dataset.dir:cwd;dragN=0;\n"
+"  const dt=e.dataTransfer,ents=[],out=[];\n"
+"  if(dt.items&&dt.items.length&&dt.items[0].webkitGetAsEntry){\n"
+"    for(const it of dt.items){\n"
+"      if(it.kind!==\"file\")continue;\n"
+"      const en=it.webkitGetAsEntry();\n"
+"      if(en)ents.push(en);else{const f=it.getAsFile();if(f)out.push({file:f,rel:f.name});}\n"
+"    }\n"
+"  }else{for(const f of dt.files)out.push({file:f,rel:f.name});}\n"
+"  showDrag(false);\n"
+"  say(\"Lendo pastas...\");\n"
+"  try{for(const en of ents)await walk(en,en.name,out);}\n"
+"  catch(err){say(\"Erro lendo a pasta: \"+err.message,true);return;}\n"
+"  queueFiles(out,base);\n"
+"});\n"
+"\n"
+"load();loadInfo();\n"
 "</script></body></html>\n";
 
 // ============================================================
@@ -269,6 +500,26 @@ bool validPath(const String& p) {
 
 bool allowedMusicPath(const String& p) {
   return p == MUSIC_DIR || p.startsWith(String(MUSIC_DIR) + "/");
+}
+
+// Cria /a/b/c e todas as pastas intermediárias que faltarem
+bool ensureDirs(String path) {
+  while (path.length() > 1 && path.endsWith("/")) path.remove(path.length() - 1);
+  int i = 1;
+  while (true) {
+    int n = path.indexOf('/', i);
+    String part = (n < 0) ? path : path.substring(0, n);
+    if (!SD.exists(part) && !SD.mkdir(part)) return false;
+    if (n < 0) break;
+    i = n + 1;
+  }
+  return true;
+}
+
+bool allowedUploadName(String n) {
+  n.toLowerCase();
+  return n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".ogg") || n.endsWith(".flac") ||
+         n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png");
 }
 
 String mimeForPath(String p) {
@@ -475,7 +726,7 @@ void updateDisplay() {
   display.clearDisplay();
   oledLine(0, "ESP MUSIC SERVER");
   display.drawLine(0, 9, 127, 9, SSD1306_WHITE);
-  oledLine(12, wifiReady ? "WiFi: OK" : "WiFi: ERRO");
+  oledLine(12, wifiReady ? "WiFi: OK" : (hasCreds ? "WiFi: ERRO" : "WiFi: configurar"));
   oledLine(21, "IP: " + (wifiReady ? WiFi.localIP().toString() : String("---")));
   oledLine(30, "CPU:" + String(cpuLoad) + "% " + String(getCpuFrequencyMhz()) + "MHz");
   uint32_t fh = ESP.getFreeHeap(), th = ESP.getHeapSize();
@@ -501,13 +752,60 @@ void updateCpuLoad() {
 }
 
 // ============================================================
+// WI-FI (rede salva na memória; configurada pela página de instalação via Improv)
+// ============================================================
+void saveWifi(const char* ssid, const char* pass) {
+  prefs.begin("espmusic", false);
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  prefs.end();
+}
+
+bool loadWifi(String& ssid, String& pass) {
+  prefs.begin("espmusic", true);
+  ssid = prefs.getString("ssid", "");
+  pass = prefs.getString("pass", "");
+  prefs.end();
+  if (ssid.length() == 0 && strlen(WIFI_SSID) > 0) {  // rede fixa no código
+    ssid = WIFI_SSID;
+    pass = WIFI_PASSWORD;
+  }
+  return ssid.length() > 0;
+}
+
+// Chamada pelo Improv depois de conectar com sucesso: guarda a rede
+void onImprovConnected(const char* ssid, const char* password) {
+  saveWifi(ssid, password);
+  hasCreds = true;
+  Serial.printf("\n[WiFi] Rede salva: %s\n", ssid);
+}
+
+// A biblioteca lê um byte por chamada: esvazia o buffer da Serial
+void pumpImprov() {
+  int n = 0;
+  while (Serial.available() && n++ < 256) improvSerial.handleSerial();
+}
+
+void onWifiUp() {
+  wifiReady = true;
+  Serial.printf("[WiFi] IP: %s\n", WiFi.localIP().toString().c_str());
+  if (!mdnsStarted && MDNS.begin("esp-music")) {
+    MDNS.addService("http", "tcp", 80);
+    mdnsStarted = true;
+    Serial.println("[mDNS] http://esp-music.local");
+  }
+  Serial.printf("[HTTP] Gerenciador: http://%s/files\n", WiFi.localIP().toString().c_str());
+  updateDisplay();
+}
+
+// ============================================================
 // SETUP
 // ============================================================
 void setup() {
   Serial.begin(115200);
   delay(1000);
   bootMillis = millis();
-  Serial.println("\n=== ESP MUSIC SERVER v4.5 (HW-125) ===");
+  Serial.println("\n=== ESP MUSIC SERVER v4.7 (HW-125) ===");
 
   // OLED
   Wire.begin(OLED_SDA, OLED_SCL);
@@ -526,27 +824,33 @@ void setup() {
   sdReady = mountSD();
   rescanTracks();
 
-  // Wi-Fi com IP fixo
+  // Wi-Fi (rede salva) + Improv pela Serial/USB
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("esp-music-server");
+#if USE_STATIC_IP
   if (!WiFi.config(local_IP, gateway, subnet, dns1, dns2))
     Serial.println("[WiFi] Falhou ao configurar IP fixo");
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.printf("[WiFi] Conectando a %s", WIFI_SSID);
-  for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) {
-    delay(500); Serial.print(".");
-  }
-  Serial.println();
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiReady = true;
-    Serial.printf("[WiFi] IP: %s\n", WiFi.localIP().toString().c_str());
-    if (MDNS.begin("esp-music")) {
-      MDNS.addService("http", "tcp", 80);
-      Serial.println("[mDNS] http://esp-music.local");
+#endif
+  improvSerial.setDeviceInfo(ImprovTypes::ChipFamily::CF_ESP32_S3, "ESP-Music-Server", FW_VERSION,
+                             "ESP Music Server", "http://{LOCAL_IPV4}/files");
+  improvSerial.onImprovConnected(onImprovConnected);
+
+  String ssid, pass;
+  hasCreds = loadWifi(ssid, pass);
+  if (hasCreds) {
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    Serial.printf("[WiFi] Conectando a %s", ssid.c_str());
+    for (int i = 0; i < 300 && WiFi.status() != WL_CONNECTED; i++) {  // até 15 s
+      pumpImprov();
+      delay(50);
+      if (i % 10 == 9) Serial.print(".");
     }
+    Serial.println();
   } else {
-    Serial.println("[WiFi] ERRO");
+    Serial.println("[WiFi] Nenhuma rede salva. Configure pela pagina de instalacao (Improv).");
   }
+  if (WiFi.status() == WL_CONNECTED) onWifiUp();
+  else if (hasCreds) Serial.println("[WiFi] ERRO: nao conectou (continua tentando)");
 
   // CORS
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
@@ -558,6 +862,9 @@ void setup() {
     req->send(404, "application/json", "{\"error\":\"Nao encontrado\"}");
   });
 
+
+  // GET /  -> gerenciador
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest* req) { req->redirect("/files"); });
 
   // GET /files
   server.on("/files", HTTP_GET, [](AsyncWebServerRequest* req) {
@@ -571,6 +878,7 @@ void setup() {
     j += "\"wifi\":" + String(wifiReady ? "true" : "false") + ",";
     j += "\"ip\":\"" + (wifiReady ? WiFi.localIP().toString() : String("")) + "\",";
     j += "\"hostname\":\"esp-music.local\",";
+    j += "\"fw\":\"" + String(FW_VERSION) + "\",";
     if (sdReady) {
       uint64_t total = SD.totalBytes() / (1024ULL * 1024ULL);
       uint64_t used  = SD.usedBytes()  / (1024ULL * 1024ULL);
@@ -728,12 +1036,18 @@ void setup() {
     req->send(resp);
   });
 
-  // POST /upload
+  // POST /upload?path=/musicas/Pasta  (um arquivo por requisição; cria subpastas)
   server.on("/upload", HTTP_POST,
     [](AsyncWebServerRequest* req) {
-      req->redirect("/files");
+      if (uploadOk) req->send(200, "text/plain", "Enviado");
+      else req->send(500, "text/plain", "Falha ao gravar no SD");
     },
     [](AsyncWebServerRequest* req, String filename, size_t index, uint8_t* data, size_t len, bool final) {
+      lastWriteActivity = millis();
+      if (index == 0) {
+        uploadOk = false;
+        if (uploadFile) { uploadFile.close(); }  // sobra de um envio interrompido
+      }
       if (!sdReady) return;
       String path = req->hasParam("path") ? req->getParam("path")->value() : String(MUSIC_DIR);
       if (!validPath(path) || !allowedMusicPath(path)) return;
@@ -742,17 +1056,23 @@ void setup() {
       s = filename.lastIndexOf('\\');
       if (s >= 0) filename = filename.substring(s + 1);
       filename.replace("..", ""); filename.replace("\"", ""); filename.replace("'", "");
-      if (filename.length() == 0) return;
-      String full = path + (path.endsWith("/") ? "" : "/") + filename;
+      if (filename.length() == 0 || !allowedUploadName(filename)) return;
+      while (path.length() > 1 && path.endsWith("/")) path.remove(path.length() - 1);
+      String full = path + "/" + filename;
 
       if (index == 0) {
         Serial.println("[UPLOAD] " + full);
+        if (!ensureDirs(path)) { Serial.println("[UPLOAD] ERRO ao criar pastas"); return; }
         if (SD.exists(full)) SD.remove(full);
         uploadFile = SD.open(full, FILE_WRITE);
+        if (!uploadFile) { Serial.println("[UPLOAD] ERRO ao abrir arquivo"); return; }
         uploadPath = full;
+        uploadOk = true;
       }
-      if (uploadFile && len > 0 && uploadFile.write(data, len) != len)
+      if (uploadFile && len > 0 && uploadFile.write(data, len) != len) {
         Serial.println("[UPLOAD] ERRO de escrita");
+        uploadOk = false;
+      }
       if (final) {
         if (uploadFile) { uploadFile.flush(); uploadFile.close(); }
         Serial.println("[UPLOAD] Concluido: " + uploadPath);
@@ -771,6 +1091,7 @@ void setup() {
     File t = SD.open(path);
     bool isDir = t && t.isDirectory();
     if (t) t.close();
+    lastWriteActivity = millis();
     bool ok = isDir ? SD.rmdir(path) : SD.remove(path);
     if (ok) needRescan = true;
     req->send(ok ? 200 : 409, "text/plain",
@@ -791,16 +1112,13 @@ void setup() {
     String np = parent + (parent.endsWith("/") ? "" : "/") + name;
     if (!sdReady) { req->send(503, "text/plain", "SD offline"); return; }
     if (SD.exists(np)) { req->send(409, "text/plain", "Pasta ja existe"); return; }
+    lastWriteActivity = millis();
     bool ok = SD.mkdir(np);
     req->send(ok ? 200 : 500, "text/plain", ok ? "Pasta criada" : "Erro ao criar pasta");
   });
 
   server.begin();
   Serial.println("[HTTP] Servidor iniciado");
-  if (wifiReady) {
-    Serial.printf("[HTTP] Gerenciador: http://%s/files\n", WiFi.localIP().toString().c_str());
-    Serial.println("[HTTP] mDNS: http://esp-music.local/files");
-  }
   updateDisplay();
 }
 
@@ -819,7 +1137,19 @@ void loop() {
     if (sdReady) needRescan = true;
   }
 
-  if (needRescan) {
+  pumpImprov();
+  if (!wifiReady && WiFi.status() == WL_CONNECTED) {
+    onWifiUp();
+  } else if (wifiReady && WiFi.status() != WL_CONNECTED) {
+    wifiReady = false;
+    Serial.println("[WiFi] Conexao perdida");
+  }
+  if (!wifiReady && hasCreds && now - lastWifiTry >= 30000) {
+    lastWifiTry = now;
+    WiFi.reconnect();
+  }
+
+  if (needRescan && (int32_t)(now - lastWriteActivity) > 2000) {
     needRescan = false;
     rescanTracks();
   }

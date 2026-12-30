@@ -4,6 +4,15 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+### Firmware 4.7
+- Instalação pelo navegador (ESP Web Tools) via [ESP Hub](https://michelpereiradev.github.io/esp-hub/p/esp-music-server/index.html), com Wi-Fi configurado pela USB (Improv); credenciais salvas na placa.
+- DHCP por padrão (IP fixo opcional com `USE_STATIC_IP`).
+- `/files` virou gerenciador de arquivos: pastas, arrastar pastas inteiras, fila de envio com progresso. O player foi removido da página.
+- `/api/info` informa a versão (`fw`).
+
+### Projeto
+- README renovado; links dos downloads apontam para o Release mais recente.
+
 ## [1.0.0]
 
 ### Firmware

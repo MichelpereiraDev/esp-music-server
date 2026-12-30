@@ -12,12 +12,12 @@
   <img alt="Arduino" src="https://img.shields.io/badge/Arduino-00979D?logo=arduino&logoColor=white">
   <img alt="Flutter" src="https://img.shields.io/badge/Flutter-02569B?logo=flutter&logoColor=white">
   <img alt="Licença MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-green">
-  <img alt="Plataformas" src="https://img.shields.io/badge/app-Android%20%7C%20Linux%20%7C%20Windows-blue">
+  <img alt="Plataformas" src="https://img.shields.io/badge/app-Android%20%7C%20Linux-blue">
 </p>
 
 <p align="center">
-  <a href="https://github.com/SEU_USUARIO/esp-music-server/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/SEU_USUARIO/esp-music-server/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/SEU_USUARIO/esp-music-server/releases/latest"><img alt="Última versão" src="https://img.shields.io/github/v/release/SEU_USUARIO/esp-music-server"></a>
+  <a href="https://github.com/MichelpereiraDev/esp-music-server/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MichelpereiraDev/esp-music-server/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/MichelpereiraDev/esp-music-server/releases/latest"><img alt="Última versão" src="https://img.shields.io/github/v/release/MichelpereiraDev/esp-music-server"></a>
 </p>
 
 ---
@@ -26,19 +26,20 @@
 
 **Servidor (ESP32-S3)**
 - 🎧 Streaming HTTP com suporte a `Range` (avançar/voltar dentro da faixa)
-- 🗂️ Gerenciador web em `/files`: player, upload de vários arquivos, criar pasta e excluir
+- 🗂️ Gerenciador de arquivos web em `/files`: navegue por pastas, arraste pastas inteiras para enviar, crie pastas e exclua
 - 🖼️ Capas reais: `cover.jpg` da pasta do álbum **ou** a arte embutida no MP3 (ID3v2)
 - 📟 Display OLED com IP, CPU, RAM, espaço do SD e número de músicas
-- 🌐 IP fixo + mDNS (`esp-music.local`)
+- ⚡ **Instalação pelo navegador** (sem Arduino IDE) com configuração do Wi-Fi na hora
+- 🌐 DHCP (IP fixo opcional) + mDNS (`esp-music.local`)
 - 🔁 Remonta o cartão SD sozinho se ele for removido ou falhar
 
-**App (Flutter: Android, Linux e Windows)**
+**App (Flutter: Android e Linux; Windows em breve)**
 - 🔌 Conexão só com o IP do servidor
 - 💿 Álbuns (cada pasta do SD vira um álbum), lista de músicas e busca
 - ▶️ Player completo: barra de progresso, aleatório, repetir (todas/uma) e volume
 - 📋 Fila de reprodução (reordenar, remover, "tocar a seguir") e playlists salvas no celular
 - 🔔 No Android, continua tocando com a tela desligada, com controles na notificação
-- 🖥️ Versões para **Linux** (`.deb`) e **Windows** (instalador), com o mesmo código
+- 🖥️ Versão para **Linux** (Windows em breve), com o mesmo código
 - 🧱 Arquitetura **MVC** simples, sem pacotes de gerenciamento de estado
 
 ## 🧭 Como funciona
@@ -68,37 +69,45 @@ Ligações completas em [`docs/WIRING.md`](docs/WIRING.md).
 
 ## 🚀 Começando
 
-### 1. Firmware
+### 1. Firmware — instale direto pelo navegador
 
-1. No Arduino IDE, instale o pacote de placas **esp32 (3.x)** e as bibliotecas:
+<p align="center">
+  <a href="https://michelpereiradev.github.io/esp-hub/p/esp-music-server/index.html"><b>👉 Instalar no ESP32-S3 pelo navegador</b></a>
+</p>
+
+1. Abra o link acima no **Chrome ou Edge** (computador).
+2. Conecte o ESP32-S3 por USB e clique em **Instalar**; escolha a porta serial.
+3. Ao terminar, use **Connect to Wi-Fi** para informar a rede e a senha (ficam salvas na própria placa).
+4. Copie as músicas para o cartão em `/musicas/` (uma pasta por álbum) e abra `http://esp-music.local/files` (ou o IP mostrado no OLED / no botão **Visit Device**).
+
+Nada de editar código nem colocar senha no arquivo.
+
+<details>
+<summary><b>Alternativa: compilar pelo Arduino IDE</b></summary>
+
+1. Instale o pacote de placas **esp32 (3.x)** e as bibliotecas:
    - **ESP Async WebServer** e **Async TCP** (autor **ESP32Async**, versão 3.x)
    - **Adafruit GFX** e **Adafruit SSD1306**
+   - **Improv WiFi Library** (configuração do Wi-Fi pela USB)
 2. Abra [`firmware/espmusic_hw125/espmusic_hw125.ino`](firmware/espmusic_hw125/espmusic_hw125.ino).
-3. No topo do arquivo, preencha o Wi-Fi e confira o IP fixo:
-   ```cpp
-   const char* WIFI_SSID     = "SUA_REDE_WIFI";
-   const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
-   IPAddress local_IP(10, 0, 0, 66);   // deve estar livre na sua rede
-   IPAddress gateway(10, 0, 0, 1);     // IP do seu roteador
-   ```
-4. Placa **ESP32S3 Dev Module**, *Partition Scheme* **Huge APP (3MB No OTA)**, *USB CDC On Boot* **Enabled**. Grave.
-5. Copie as músicas para o cartão em `/musicas/` (uma pasta por álbum) e abra `http://10.0.0.66/files`.
+3. Placa **ESP32S3 Dev Module**, *Partition Scheme* **Huge APP (3MB No OTA)**, *USB CDC On Boot* **Enabled**. Grave.
+4. Configure o Wi-Fi pelo instalador web (**Connect to Wi-Fi**) ou, se preferir, preencha `WIFI_SSID` e `WIFI_PASSWORD` no topo do arquivo. Para IP fixo, mude `USE_STATIC_IP` para `1` e ajuste o bloco logo abaixo.
 
-> ⚠️ **Nunca publique sua senha do Wi-Fi.** Antes de qualquer `git commit` com o firmware editado, volte os placeholders.
+> ⚠️ **Nunca publique sua senha do Wi-Fi.** Antes de qualquer `git commit` com o firmware editado, deixe `WIFI_SSID` e `WIFI_PASSWORD` vazios.
+
+</details>
 
 ### 2. App
 
-**Pronto para usar:** baixe o arquivo da sua plataforma na aba [**Releases**](https://github.com/SEU_USUARIO/esp-music-server/releases/latest).
+**Pronto para usar:** baixe o arquivo da sua plataforma na aba [**Releases**](https://github.com/MichelpereiraDev/esp-music-server/releases/latest).
 
 | Plataforma | Arquivo | Como instalar |
 |---|---|---|
-| 🤖 Android | `espmusic-*-android.apk` | Copie para o celular e instale (permita "fontes desconhecidas") |
-| 🐧 Linux | `espmusic_*_amd64.deb` | `sudo apt install ./espmusic_*_amd64.deb` |
-| 🐧 Linux (portátil) | `espmusic-*-linux-x64.tar.gz` | Extraia e rode `bundle/espmusic` (precisa de `libgtk-3-0` e `libmpv2`) |
-| 🪟 Windows | `espmusic-*-windows-setup.exe` | Execute o instalador (o SmartScreen pode avisar: *Mais informações → Executar assim mesmo*) |
-| 🪟 Windows (portátil) | `espmusic-*-windows-x64.zip` | Extraia a pasta inteira e rode `espmusic.exe` |
+| 🤖 Android | [`espmusic-android.apk`](https://github.com/MichelpereiraDev/esp-music-server/releases/latest/download/espmusic-android.apk) | Copie para o celular e instale (permita "fontes desconhecidas") |
+| 🐧 Linux | [`espmusic-linux-x64.tar.gz`](https://github.com/MichelpereiraDev/esp-music-server/releases/latest/download/espmusic-linux-x64.tar.gz) | Extraia e execute `espmusic` (precisa de `libgtk-3-0` e `libmpv2`) |
+| 🪟 Windows | — | Em breve |
 
-Abra o app, digite o IP do servidor (ex.: `10.0.0.66`) e toque em **Conectar**.
+Abra o app, digite o IP do servidor (ex.: `192.168.0.50`, ou o que aparece no OLED) e toque em **Conectar**.
 
 **Compilar você mesmo:** requisitos em [`docs/BUILD.md`](docs/BUILD.md).
 
@@ -122,16 +131,16 @@ Todas as rotas respondem por HTTP na porta 80. Referência completa em [`docs/AP
 | GET | `/api/files?path=` | Conteúdo de uma pasta |
 | GET | `/api/cover?dir=` · `?file=` | Capa do álbum ou da faixa |
 | GET | `/stream?file=` | Áudio com `Range` |
-| POST | `/upload?path=` | Envia arquivos (multipart) |
+| POST | `/upload?path=` | Envia um arquivo (multipart); cria as subpastas |
 | DELETE | `/delete?file=` | Exclui arquivo ou pasta vazia |
 | POST | `/mkdir?path=&name=` | Cria pasta |
-| GET | `/files` | Gerenciador web |
+| GET | `/files` | Gerenciador de arquivos web |
 
 ## 🏗️ Estrutura
 
 ```
 esp-music-server/
-├── firmware/espmusic_hw125/    # sketch do Arduino (ESP32-S3)
+├── firmware/espmusic_hw125/    # sketch do Arduino (ESP32-S3); o instalador web usa o ESP Hub
 ├── app/                        # app Flutter (Android, Linux, Windows)
 │   ├── lib/
 │   │   ├── models/             # Track, Album, Playlist
@@ -143,8 +152,8 @@ esp-music-server/
 │   ├── windows_overrides/      # ícone do Windows
 │   └── setup.sh · setup.ps1    # geram as pastas nativas
 ├── packaging/
-│   ├── linux/                  # make_deb.sh (pacote .deb)
-│   └── windows/                # espmusic.iss (instalador Inno Setup)
+│   ├── linux/                  # make_deb.sh (pacote .deb, opcional)
+│   └── windows/                # espmusic.iss (instalador Inno Setup, em preparo)
 ├── .github/workflows/          # CI e releases automáticas
 └── docs/                       # fiação, API, arquitetura, build, problemas comuns
 ```

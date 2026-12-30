@@ -11,8 +11,9 @@ Estado do servidor.
 ```json
 {
   "status": "online",
+  "fw": "4.7.0",
   "wifi": true,
-  "ip": "10.0.0.66",
+  "ip": "192.168.0.50",
   "hostname": "esp-music.local",
   "total": 118000, "used": 2400, "free": 115600,
   "tracks": 42,
@@ -55,7 +56,7 @@ Transmite o áudio. Aceita o cabeçalho `Range` (resposta `206 Partial Content`)
 
 ## `POST /upload?path=/musicas`
 
-Envio `multipart/form-data` com o campo `file` (pode repetir). Responde com redirecionamento para `/files`.
+Envio `multipart/form-data` com o campo `file`. Cria as subpastas de `path` se não existirem. Só aceita `mp3`, `wav`, `ogg`, `flac`, `jpg`, `jpeg` e `png`. Responde `200` (`Enviado`) ou `500` se a gravação falhar. O gerenciador web envia um arquivo por requisição.
 
 ## `DELETE /delete?file=/musicas/Álbum/faixa.mp3`
 
@@ -67,7 +68,7 @@ Cria uma pasta. `409` se já existir.
 
 ## `GET /files`
 
-Gerenciador web (player, upload, criar pasta, excluir).
+Gerenciador de arquivos web: navegação por pastas, upload de arquivos e pastas inteiras (arrastar e soltar), criar pasta e excluir.
 
 ## Códigos de erro comuns
 

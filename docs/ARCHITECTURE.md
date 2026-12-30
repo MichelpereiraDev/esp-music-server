@@ -51,4 +51,5 @@ Um único sketch (`espmusic_hw125.ino`):
 - **Servidor assíncrono** (ESPAsyncWebServer): as rotas rodam no contexto do `AsyncTCP`, e o `loop()` cuida só de OLED, CPU e remontagem do SD.
 - **Streaming**: `beginChunkedResponse` lendo o arquivo em blocos; `Range` para seek.
 - **Capas**: `findApic()` percorre a tag ID3v2 do MP3 e devolve o deslocamento e o tamanho da imagem, que é enviada direto do SD sem carregar em RAM.
-- **Página `/files`**: HTML/JS embutidos como strings C++ comuns (veja a nota em [TROUBLESHOOTING](TROUBLESHOOTING.md#página-em-branco-ou-javascript-que-não-roda)).
+- **Wi-Fi**: configurado pela USB com o protocolo Improv (biblioteca *Improv WiFi*) e salvo em `Preferences`; DHCP por padrão.
+- **Página `/files`** (gerenciador de arquivos): HTML/JS embutidos como strings C++ comuns (veja a nota em [TROUBLESHOOTING](TROUBLESHOOTING.md#página-em-branco-ou-javascript-que-não-roda)).
