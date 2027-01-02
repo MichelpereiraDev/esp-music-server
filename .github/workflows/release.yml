@@ -43,7 +43,7 @@ jobs:
           flutter build apk --release --build-name="$VER" --build-number="${{ github.run_number }}"
           mkdir -p ../dist
           cp build/app/outputs/flutter-apk/app-release.apk "../dist/espmusic-$VER-android.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: dist/*
@@ -76,7 +76,7 @@ jobs:
           tar czf "../dist/espmusic-$VER-linux-x64.tar.gz" -C build/linux/x64/release bundle
           bash ../packaging/linux/make_deb.sh "$VER"
           mv espmusic_*.deb ../dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: dist/*
@@ -107,7 +107,7 @@ jobs:
           Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "..\dist\espmusic-$ver-windows-x64.zip"
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" ..\packaging\windows\espmusic.iss
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist/*
